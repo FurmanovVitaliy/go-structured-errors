@@ -61,6 +61,36 @@ func someServiceLogic(id string) error {
 }
 ```
 
+### 4. Keep the Client's View Safe
+
+`Message` and `Fields` go to the client (in the gRPC status, and from there in the HTTP response
+of `GRPCAppErrorHandler`). Context meant for the server's log only goes in log fields:
+
+```go
+return apperror.Wrap(dbErr, ErrInternal).
+    WithField("user_id", id).                       // the client gets it
+    WithLogField("constraint", pgErr.ConstraintName) // only Error() and ToJSON have it
+```
+
+On the server, the interceptors keep errors a handler did not mean for the client out of its sight:
+an `AppError` passes (unwrapped from whatever wraps it), so does a status with a code the handler
+chose; any other error, and an `Internal` or `Unknown` status, reaches the client as `Internal`
+with a generic message, and the error itself goes to your reporter:
+
+```go
+report := func(ctx context.Context, err error) {
+    logger.ErrorContext(ctx, "request failed", "error", string(apperror.ToJSON(ctx, err)))
+}
+
+grpc.NewServer(
+    grpc.ChainUnaryInterceptor(apperror.UnaryServerInterceptor(report)),
+    grpc.ChainStreamInterceptor(apperror.StreamServerInterceptor(report)),
+)
+```
+
+`ToJSON` gives valid JSON for any error and does not change the error it logs, so shared error
+templates are safe to log from several goroutines.
+
 ---
 
 ## Running the Example

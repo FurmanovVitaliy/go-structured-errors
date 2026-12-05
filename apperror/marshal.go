@@ -8,36 +8,46 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-// ToJSON marshals an AppError to a JSON byte slice, suitable for structured logging.
-// It enriches the error with a trace_id from the context, if available.
-// The marshaling is done using a custom alias to avoid marshaling recursion.
+// ToJSON marshals an error to a JSON byte slice, suitable for structured logging: an AppError with
+// its fields, its log-only fields and the trace_id from the context, any other error as
+// {"error": its text}. The error itself is not changed: shared AppError values are safe to log
+// from several goroutines.
 func ToJSON(ctx context.Context, err error) []byte {
 	var appErr *AppError
 	if !errors.As(err, &appErr) {
-		// If the error is not an AppError, marshal it as a simple string.
-		return []byte(`{"error":"` + err.Error() + `"}`)
+		return plainJSON(err.Error())
 	}
 
-	// The use of an alias is a common Go pattern to avoid MarshalJSON recursion.
-	// We create a new type `alias` which has the same structure as AppError
-	// but none of its methods (including MarshalJSON).
+	// alias has AppError's fields and none of its methods, so marshaling does not recurse.
 	type alias AppError
 
-	// Enrich the error with the trace_id from the context before marshaling.
+	var traceID string
 	if span := trace.SpanContextFromContext(ctx); span.HasTraceID() {
-		appErr.traceID = span.TraceID().String()
+		traceID = span.TraceID().String()
 	}
 
 	b, marshalErr := json.Marshal(&struct {
 		*alias
 
-		TraceID string `json:"trace_id,omitempty"`
+		LogFields ErrorFields `json:"log_fields,omitempty"`
+		TraceID   string      `json:"trace_id,omitempty"`
 	}{
-		alias:   (*alias)(appErr),
-		TraceID: appErr.traceID,
+		alias:     (*alias)(appErr),
+		LogFields: appErr.logFields,
+		TraceID:   traceID,
 	})
 	if marshalErr != nil {
-		return []byte(`{"error":"failed to marshal app error: ` + marshalErr.Error() + `"}`)
+		return plainJSON("failed to marshal app error: " + marshalErr.Error())
+	}
+
+	return b
+}
+
+// plainJSON is {"error": text}, escaped whatever the text holds.
+func plainJSON(text string) []byte {
+	b, err := json.Marshal(map[string]string{"error": text})
+	if err != nil {
+		return []byte(`{"error":"unprintable error"}`)
 	}
 
 	return b

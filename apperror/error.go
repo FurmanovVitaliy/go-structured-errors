@@ -17,10 +17,12 @@ type AppError struct {
 	Service  string      `json:"service,omitempty"` // example: user-service
 	Code     string      `json:"code,omitempty"`    // example: 001
 	Message  string      `json:"message"`           // human readable message
-	Fields   ErrorFields `json:"fields,omitempty"`  // additional fields, key-value pairs
-	cause    error       // wrapped error
+	Fields   ErrorFields `json:"fields,omitempty"`  // additional fields, key-value pairs; the client gets them
+	// logFields are context for the log only: they are in Error() and ToJSON, never in the gRPC
+	// status, so the client never sees them.
+	logFields ErrorFields
+	cause     error       // wrapped error
 	grpcCode uint32      // used in grpc.go
-	traceID  string      // set in marshal.go
 }
 
 // New creates a new AppError.
@@ -70,6 +72,36 @@ func (e *AppError) AddFields(fields ErrorFields) *AppError {
 	return &copyErr
 }
 
+// WithLogField adds a key-value pair for the log only: the client never gets it.
+// It returns a new AppError to maintain immutability.
+func (e *AppError) WithLogField(key, value string) *AppError {
+	return e.AddLogFields(ErrorFields{key: value})
+}
+
+// AddLogFields adds key-value pairs for the log only: the client never gets them.
+// It returns a new AppError to maintain immutability; a key already there is overwritten.
+func (e *AppError) AddLogFields(fields ErrorFields) *AppError {
+	if len(fields) == 0 {
+		return e
+	}
+	copyErr := *e
+	newFields := make(ErrorFields, len(e.logFields)+len(fields))
+
+	for k, v := range e.logFields {
+		newFields[k] = v
+	}
+	for k, v := range fields {
+		newFields[k] = v
+	}
+	copyErr.logFields = newFields
+	return &copyErr
+}
+
+// LogFields returns the fields for the log only.
+func (e *AppError) LogFields() ErrorFields {
+	return e.logFields
+}
+
 // WithFields replaces the error's fields with the provided ones.
 // It returns a new AppError to maintain immutability.
 func (e *AppError) WithFields(fields ErrorFields) *AppError {
@@ -90,6 +122,19 @@ func (e *AppError) Error() string {
 		msg += " [fields:{"
 		first := true
 		for k, v := range e.Fields {
+			if !first {
+				msg += ", "
+			}
+			msg += fmt.Sprintf("%q:%q", k, v)
+			first = false
+		}
+		msg += "}]"
+	}
+
+	if len(e.logFields) > 0 {
+		msg += " [log:{"
+		first := true
+		for k, v := range e.logFields {
 			if !first {
 				msg += ", "
 			}
